@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -47,6 +48,29 @@ public class CaptureService extends Service {
     boolean ttsReady;
     String apiKey, model, target;
     int mode; // 0 subtitles, 1 voice, 2 both
+    volatile double level;            // latest audio loudness
+    volatile int sent, answered, empty;
+    volatile String lastError = "";
+
+    final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (overlay == null) return;
+            int bars = (int) Math.min(5, level / 300);
+            StringBuilder b = new StringBuilder("소리 ");
+            for (int i = 0; i < 5; i++) b.append(i < bars ? '▮' : '▯');
+            b.append(" · 보냄 ").append(sent).append(" · 받음 ").append(answered);
+            if (empty > 0) b.append(" (말 없음 ").append(empty).append(")");
+            if (!lastError.isEmpty()) b.append(" · ⚠ ").append(lastError);
+            overlay.setStatus(b.toString());
+            main.postDelayed(this, 500);
+        }
+    };
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (overlay != null) overlay.onRotate();
+    }
 
     @Override
     public IBinder onBind(Intent i) { return null; }
@@ -148,7 +172,7 @@ public class CaptureService extends Service {
         loop = true;
         worker = new Thread(this::captureLoop, "capture");
         worker.start();
-        overlay.setStatus("듣는 중 · 원어 → " + target);
+        main.post(tick);
     }
 
     // Cuts audio into segments at short pauses (2–6 s) and sends each to Gemini.
@@ -164,6 +188,7 @@ public class CaptureService extends Service {
             long sum = 0;
             for (int i = 0; i < n; i++) sum += (long) frame[i] * frame[i];
             double rms = Math.sqrt(sum / (double) n);
+            level = rms;
             boolean speech = rms > 250;
             if (speech) { voiced = true; silentRun = 0; } else silentRun++;
             if (!voiced) continue; // skip leading silence
@@ -186,27 +211,26 @@ public class CaptureService extends Service {
     void send(byte[] pcm) {
         if (pending.get() >= 3) return; // drop if far behind, to keep up with the video
         pending.incrementAndGet();
+        sent++;
         final String ctx;
         synchronized (context) { ctx = String.join(" ", context); }
         net.execute(() -> {
             try {
                 String[] r = Gemini.translate(apiKey, model, target, pcm, RATE, ctx);
-                if (r[0].isEmpty() && r[1].isEmpty()) return;
+                answered++;
+                lastError = "";
+                if (r[0].isEmpty() && r[1].isEmpty()) { empty++; return; }
                 synchronized (context) {
                     context.addLast(r[0]);
                     while (context.size() > 3) context.removeFirst();
                 }
                 main.post(() -> {
-                    if (overlay != null) {
-                        overlay.add(r[0], r[1]);
-                        overlay.setStatus("듣는 중 · 원어 → " + target);
-                    }
+                    if (overlay != null) overlay.add(r[0], r[1]);
                     if (mode >= 1 && ttsReady && !r[1].isEmpty())
                         tts.speak(r[1], TextToSpeech.QUEUE_ADD, null, "t" + System.nanoTime());
                 });
             } catch (Exception e) {
-                String msg = e.getMessage();
-                main.post(() -> { if (overlay != null) overlay.setStatus("⚠ " + msg); });
+                lastError = String.valueOf(e.getMessage());
             } finally {
                 pending.decrementAndGet();
             }
@@ -216,6 +240,7 @@ public class CaptureService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        main.removeCallbacks(tick);
         loop = false;
         try { if (worker != null) worker.join(500); } catch (InterruptedException ignored) {}
         if (rec != null) { try { rec.stop(); } catch (Exception ignored) {} rec.release(); rec = null; }

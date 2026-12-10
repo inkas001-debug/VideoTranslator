@@ -32,7 +32,7 @@ final class Overlay {
     final ScrollView origSv, transSv;
     final TextView status;
     final float d;
-    final int screenH;
+    int screenH;
 
     int dp(float v) { return Math.round(v * d); }
 
@@ -59,8 +59,9 @@ final class Overlay {
         status.setText(label);
         status.setTextSize(11);
         status.setTextColor(0xFFA9B4BF);
-        status.setSingleLine(true);
-        header.addView(status, new LinearLayout.LayoutParams(0, dp(44), 1));
+        status.setMaxLines(3);
+        status.setMinHeight(dp(44));
+        header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         status.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(iconButton("▼", Color.WHITE, v -> resize(-dp(80))));
         header.addView(iconButton("▲", Color.WHITE, v -> resize(dp(80))));
@@ -146,6 +147,15 @@ final class Overlay {
     }
 
     void setStatus(String s) { status.setText(s); }
+
+    /** Called after the screen rotates: keep the window inside the new screen. */
+    void onRotate() {
+        screenH = ctx.getResources().getDisplayMetrics().heightPixels;
+        lp.height = clamp(lp.height, dp(160), (int) (screenH * 0.85f));
+        lp.y = clamp(lp.y, 0, screenH - lp.height);
+        try { wm.updateViewLayout(root, lp); } catch (Exception ignored) {}
+        scrollDown();
+    }
 
     void add(String original, String translation) {
         addLine(origList, original, 14, 0xFFD5DCE2, 0xFF6B7782, false);

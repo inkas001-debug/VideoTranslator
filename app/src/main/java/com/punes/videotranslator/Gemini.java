@@ -15,6 +15,53 @@ import java.nio.charset.StandardCharsets;
 final class Gemini {
     private Gemini() {}
 
+    /** Sends a tiny text request to check the key and model. Returns the model's reply. */
+    static String test(String key, String model) throws Exception {
+        JSONObject body = new JSONObject().put("contents", new JSONArray().put(new JSONObject()
+                .put("role", "user")
+                .put("parts", new JSONArray().put(new JSONObject().put("text", "Reply with exactly: OK")))));
+        return extractText(post(key, model, body));
+    }
+
+    static JSONObject post(String key, String model, JSONObject body) throws Exception {
+        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        c.setRequestMethod("POST");
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(30000);
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        c.setRequestProperty("x-goog-api-key", key);
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int code = c.getResponseCode();
+        String resp = read(code < 400 ? c.getInputStream() : c.getErrorStream());
+        c.disconnect();
+        if (code >= 400) {
+            String msg = resp;
+            try { msg = new JSONObject(resp).getJSONObject("error").getString("message"); } catch (Exception ignored) {}
+            if (msg.length() > 160) msg = msg.substring(0, 160);
+            throw new Exception("Gemini " + code + ": " + msg);
+        }
+        return new JSONObject(resp);
+    }
+
+    static String extractText(JSONObject res) throws Exception {
+        JSONArray cands = res.optJSONArray("candidates");
+        if (cands == null || cands.length() == 0) return "";
+        JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+        if (content == null) return "";
+        JSONArray outParts = content.optJSONArray("parts");
+        if (outParts == null) return "";
+        for (int i = 0; i < outParts.length(); i++) {
+            JSONObject p = outParts.getJSONObject(i);
+            if (p.optBoolean("thought", false)) continue;
+            if (p.has("text")) return p.getString("text").trim();
+        }
+        return "";
+    }
+
     /** Returns {original, translation}. */
     static String[] translate(String key, String model, String target, byte[] pcm, int rate, String context) throws Exception {
         String wav = Base64.encodeToString(wav(pcm, rate), Base64.NO_WRAP);
@@ -35,38 +82,9 @@ final class Gemini {
                         .put("responseMimeType", "application/json")
                         .put("temperature", 0.2));
 
-        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setRequestMethod("POST");
-        c.setConnectTimeout(10000);
-        c.setReadTimeout(30000);
-        c.setDoOutput(true);
-        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        c.setRequestProperty("x-goog-api-key", key);
-        try (OutputStream os = c.getOutputStream()) {
-            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        int code = c.getResponseCode();
-        String resp = read(code < 400 ? c.getInputStream() : c.getErrorStream());
-        c.disconnect();
-        if (code >= 400) {
-            String msg = resp;
-            try { msg = new JSONObject(resp).getJSONObject("error").getString("message"); } catch (Exception ignored) {}
-            if (msg.length() > 120) msg = msg.substring(0, 120);
-            throw new Exception("Gemini " + code + ": " + msg);
-        }
-
-        JSONObject res = new JSONObject(resp);
-        JSONArray cands = res.optJSONArray("candidates");
-        if (cands == null || cands.length() == 0) return new String[]{"", ""};
-        JSONArray outParts = cands.getJSONObject(0).getJSONObject("content").getJSONArray("parts");
-        String text = "";
-        for (int i = 0; i < outParts.length(); i++) {
-            JSONObject p = outParts.getJSONObject(i);
-            if (p.optBoolean("thought", false)) continue;
-            if (p.has("text")) { text = p.getString("text"); break; }
-        }
+        String text = extractText(post(key, model, body));
         text = text.trim();
+        if (text.isEmpty()) return new String[]{"", ""};
         if (text.startsWith("```")) {
             text = text.replaceFirst("^```(json)?", "").replaceFirst("```\\s*$", "").trim();
         }

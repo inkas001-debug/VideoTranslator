@@ -99,6 +99,14 @@ public class MainActivity extends Activity {
         modelEt = edit(prefs.getString("model", "gemini-3.8-flash"), "gemini-3.8-flash");
         col.addView(modelEt, margins(0, 8));
 
+        Button testBtn = new Button(this);
+        testBtn.setText("키·모델 테스트");
+        testBtn.setAllCaps(false);
+        testBtn.setTextColor(Color.WHITE);
+        testBtn.setBackground(round(CARD, 14));
+        testBtn.setOnClickListener(v -> testKey());
+        col.addView(testBtn, margins(0, 12));
+
         startBtn = new Button(this);
         startBtn.setTextSize(18);
         startBtn.setAllCaps(false);
@@ -139,6 +147,25 @@ public class MainActivity extends Activity {
                 .putInt("lang", langSp.getSelectedItemPosition())
                 .putInt("mode", modeRg.getCheckedRadioButtonId() - 100)
                 .apply();
+    }
+
+    void testKey() {
+        save();
+        String key = keyEt.getText().toString().trim();
+        String model = modelEt.getText().toString().trim();
+        if (key.isEmpty()) { toast("Gemini API 키를 먼저 입력하세요"); return; }
+        statusTv.setText("테스트 중… (" + model + ")");
+        new Thread(() -> {
+            String msg;
+            try {
+                String r = Gemini.test(key, model);
+                msg = "✓ 연결 성공 — 모델 응답: " + (r.isEmpty() ? "(빈 응답)" : r);
+            } catch (Exception e) {
+                msg = "✗ 실패 — " + e.getMessage();
+            }
+            String m = msg;
+            runOnUiThread(() -> statusTv.setText(m));
+        }).start();
     }
 
     void begin() {
