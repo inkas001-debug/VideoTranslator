@@ -48,6 +48,8 @@ public class CaptureService extends Service {
     boolean ttsReady;
     String apiKey, model, target;
     int mode; // 0 subtitles, 1 voice, 2 both
+    int provider; // 0 Gemini, 1 DeepSeek
+    volatile long pauseUntil; // after a 429 (too many requests), wait before sending again
     volatile double level;            // latest audio loudness
     volatile int sent, answered, empty;
     volatile String lastError = "";
@@ -57,9 +59,11 @@ public class CaptureService extends Service {
             if (overlay == null) return;
             int bars = (int) Math.min(5, level / 300);
             StringBuilder b = new StringBuilder("소리 ");
-            for (int i = 0; i < 5; i++) b.append(i < bars ? '▮' : '▯');
+            for (int i = 0; i < 5; i++) b.append(i < bars ? '●' : '○');
             b.append(" · 보냄 ").append(sent).append(" · 받음 ").append(answered);
             if (empty > 0) b.append(" (말 없음 ").append(empty).append(")");
+            long wait = pauseUntil - System.currentTimeMillis();
+            if (wait > 0) b.append(" · 한도 초과, ").append(wait / 1000 + 1).append("초 쉬는 중");
             if (!lastError.isEmpty()) b.append(" · ⚠ ").append(lastError);
             overlay.setStatus(b.toString());
             main.postDelayed(this, 500);
@@ -100,9 +104,11 @@ public class CaptureService extends Service {
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
 
         SharedPreferences p = getSharedPreferences("cfg", MODE_PRIVATE);
-        apiKey = p.getString("key", "");
-        model = p.getString("model", "gemini-3.8-flash");
-        if (model.isEmpty()) model = "gemini-3.8-flash";
+        provider = p.getInt("provider", 0);
+        String sfx = provider == 1 ? "_d" : "_g";
+        apiKey = p.getString("key" + sfx, "");
+        model = p.getString("model" + sfx, "");
+        if (model.isEmpty()) model = MainActivity.defModel(provider);
         target = MainActivity.LANGS[p.getInt("lang", 0)];
         mode = p.getInt("mode", 0);
 
@@ -210,13 +216,16 @@ public class CaptureService extends Service {
 
     void send(byte[] pcm) {
         if (pending.get() >= 3) return; // drop if far behind, to keep up with the video
+        if (System.currentTimeMillis() < pauseUntil) return;
         pending.incrementAndGet();
         sent++;
         final String ctx;
         synchronized (context) { ctx = String.join(" ", context); }
         net.execute(() -> {
             try {
-                String[] r = Gemini.translate(apiKey, model, target, pcm, RATE, ctx);
+                String[] r = provider == 1
+                        ? DeepSeek.translate(apiKey, model, target, pcm, RATE, ctx)
+                        : Gemini.translate(apiKey, model, target, pcm, RATE, ctx);
                 answered++;
                 lastError = "";
                 if (r[0].isEmpty() && r[1].isEmpty()) { empty++; return; }
@@ -230,7 +239,9 @@ public class CaptureService extends Service {
                         tts.speak(r[1], TextToSpeech.QUEUE_ADD, null, "t" + System.nanoTime());
                 });
             } catch (Exception e) {
-                lastError = String.valueOf(e.getMessage());
+                String msg = String.valueOf(e.getMessage());
+                if (msg.contains(" 429")) pauseUntil = System.currentTimeMillis() + 20000;
+                lastError = msg;
             } finally {
                 pending.decrementAndGet();
             }

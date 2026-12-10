@@ -38,7 +38,9 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     EditText keyEt, modelEt;
     Spinner langSp;
-    RadioGroup modeRg;
+    RadioGroup modeRg, provRg;
+    TextView keyLabel;
+    int provider;
     Button startBtn;
     TextView statusTv;
     float d;
@@ -90,14 +92,42 @@ public class MainActivity extends Activity {
         modeRg.check(100 + prefs.getInt("mode", 0));
         col.addView(modeRg, margins(0, 8));
 
-        col.addView(label("Gemini API 키"), margins(0, 20));
-        keyEt = edit(prefs.getString("key", ""), "AIza...로 시작하는 키");
+        // older versions saved the Gemini key as "key"
+        if (prefs.contains("key") && !prefs.contains("key_g"))
+            prefs.edit().putString("key_g", prefs.getString("key", "")).putString("model_g", prefs.getString("model", "")).apply();
+        provider = prefs.getInt("provider", 0);
+
+        col.addView(label("번역 엔진"), margins(0, 20));
+        provRg = new RadioGroup(this);
+        provRg.setOrientation(RadioGroup.HORIZONTAL);
+        String[] provs = {"Gemini", "DeepSeek"};
+        for (int i = 0; i < provs.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(200 + i);
+            rb.setText(provs[i]);
+            rb.setTextColor(Color.WHITE);
+            rb.setTextSize(15);
+            provRg.addView(rb, new RadioGroup.LayoutParams(0, -2, 1));
+        }
+        provRg.check(200 + provider);
+        col.addView(provRg, margins(0, 8));
+
+        keyLabel = label("");
+        col.addView(keyLabel, margins(0, 16));
+        keyEt = edit("", "");
         keyEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         col.addView(keyEt, margins(0, 8));
 
         col.addView(label("모델 이름"), margins(0, 16));
-        modelEt = edit(prefs.getString("model", "gemini-3.8-flash"), "gemini-3.8-flash");
+        modelEt = edit("", "");
         col.addView(modelEt, margins(0, 8));
+        loadProvider();
+        provRg.setOnCheckedChangeListener((g, id) -> {
+            save();                 // keep what was typed for the old engine
+            provider = id - 200;
+            prefs.edit().putInt("provider", provider).apply();
+            loadProvider();
+        });
 
         Button testBtn = new Button(this);
         testBtn.setText("키·모델 테스트");
@@ -140,10 +170,24 @@ public class MainActivity extends Activity {
         statusTv.setText(on ? "● 듣는 중 — 영상 앱으로 이동하세요" : "○ 대기 중 — 시작을 누르면 다른 앱의 소리를 통역해요");
     }
 
+    static String defModel(int p) { return p == 1 ? "deepseek-flash" : "gemini-3.8-flash"; }
+
+    void loadProvider() {
+        String sfx = provider == 1 ? "_d" : "_g";
+        keyLabel.setText(provider == 1 ? "DeepSeek API 키" : "Gemini API 키");
+        keyEt.setHint(provider == 1 ? "sk-로 시작하는 키" : "AQ. 또는 AIza로 시작하는 키");
+        keyEt.setText(prefs.getString("key" + sfx, ""));
+        String m = prefs.getString("model" + sfx, "");
+        modelEt.setText(m.isEmpty() ? defModel(provider) : m);
+        modelEt.setHint(defModel(provider));
+    }
+
     void save() {
+        String sfx = provider == 1 ? "_d" : "_g";
         prefs.edit()
-                .putString("key", keyEt.getText().toString().trim())
-                .putString("model", modelEt.getText().toString().trim())
+                .putInt("provider", provider)
+                .putString("key" + sfx, keyEt.getText().toString().trim())
+                .putString("model" + sfx, modelEt.getText().toString().trim())
                 .putInt("lang", langSp.getSelectedItemPosition())
                 .putInt("mode", modeRg.getCheckedRadioButtonId() - 100)
                 .apply();
@@ -153,12 +197,13 @@ public class MainActivity extends Activity {
         save();
         String key = keyEt.getText().toString().trim();
         String model = modelEt.getText().toString().trim();
-        if (key.isEmpty()) { toast("Gemini API 키를 먼저 입력하세요"); return; }
+        if (key.isEmpty()) { toast("API 키를 먼저 입력하세요"); return; }
+        int prov = provider;
         statusTv.setText("테스트 중… (" + model + ")");
         new Thread(() -> {
             String msg;
             try {
-                String r = Gemini.test(key, model);
+                String r = prov == 1 ? DeepSeek.test(key, model) : Gemini.test(key, model);
                 msg = "✓ 연결 성공 — 모델 응답: " + (r.isEmpty() ? "(빈 응답)" : r);
             } catch (Exception e) {
                 msg = "✗ 실패 — " + e.getMessage();
@@ -171,7 +216,7 @@ public class MainActivity extends Activity {
     void begin() {
         save();
         if (keyEt.getText().toString().trim().isEmpty()) {
-            toast("Gemini API 키를 먼저 입력하세요");
+            toast("API 키를 먼저 입력하세요");
             return;
         }
         List<String> need = new ArrayList<>();
