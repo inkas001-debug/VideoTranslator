@@ -171,7 +171,9 @@ public class CaptureService extends Service {
                     .setAudioPlaybackCaptureConfig(cfg)
                     .build();
             rec.startRecording();
+            Log.d("캡처 시작  state=" + rec.getRecordingState() + "  엔진=" + (provider == 1 ? "DeepSeek" : "Gemini") + "  모델=" + model + "  번역=" + target);
         } catch (Exception e) {
+            Log.d("캡처 실패: " + e);
             overlay.setStatus("소리 캡처 실패: " + e.getMessage());
             return;
         }
@@ -215,8 +217,9 @@ public class CaptureService extends Service {
     }
 
     void send(byte[] pcm) {
-        if (pending.get() >= 3) return; // drop if far behind, to keep up with the video
-        if (System.currentTimeMillis() < pauseUntil) return;
+        if (pending.get() >= 3) { Log.d("건너뜀: 응답 대기 3개 이상"); return; }
+        if (System.currentTimeMillis() < pauseUntil) { Log.d("건너뜀: 한도 초과 대기 중"); return; }
+        Log.d("구간 전송  " + pcm.length / 32 + "ms");
         pending.incrementAndGet();
         sent++;
         final String ctx;
@@ -228,6 +231,7 @@ public class CaptureService extends Service {
                         : Gemini.translate(apiKey, model, target, pcm, RATE, ctx);
                 answered++;
                 lastError = "";
+                Log.d("결과  원문=\"" + Log.cut(r[0], 80) + "\"  번역=\"" + Log.cut(r[1], 80) + "\"");
                 if (r[0].isEmpty() && r[1].isEmpty()) { empty++; return; }
                 synchronized (context) {
                     context.addLast(r[0]);
@@ -240,6 +244,7 @@ public class CaptureService extends Service {
                 });
             } catch (Exception e) {
                 String msg = String.valueOf(e.getMessage());
+                Log.d("오류: " + msg);
                 if (msg.contains(" 429")) pauseUntil = System.currentTimeMillis() + 20000;
                 lastError = msg;
             } finally {
@@ -250,6 +255,7 @@ public class CaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        Log.d("통역 종료  보냄=" + sent + " 받음=" + answered);
         running = false;
         main.removeCallbacks(tick);
         loop = false;

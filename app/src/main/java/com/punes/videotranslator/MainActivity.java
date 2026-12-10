@@ -137,6 +137,14 @@ public class MainActivity extends Activity {
         testBtn.setOnClickListener(v -> testKey());
         col.addView(testBtn, margins(0, 12));
 
+        Button logBtn = new Button(this);
+        logBtn.setText("로그 보기");
+        logBtn.setAllCaps(false);
+        logBtn.setTextColor(Color.WHITE);
+        logBtn.setBackground(round(CARD, 14));
+        logBtn.setOnClickListener(v -> startActivity(new Intent(this, LogActivity.class)));
+        col.addView(logBtn, margins(0, 8));
+
         startBtn = new Button(this);
         startBtn.setTextSize(18);
         startBtn.setAllCaps(false);
@@ -204,7 +212,7 @@ public class MainActivity extends Activity {
             String msg;
             try {
                 String r = prov == 1 ? DeepSeek.test(key, model) : Gemini.test(key, model);
-                msg = "✓ 연결 성공 — 모델 응답: " + (r.isEmpty() ? "(빈 응답)" : r);
+                msg = prov == 1 ? r : "✓ 연결 성공 — 모델 응답: " + (r.isEmpty() ? "(빈 응답)" : r);
             } catch (Exception e) {
                 msg = "✗ 실패 — " + e.getMessage();
             }

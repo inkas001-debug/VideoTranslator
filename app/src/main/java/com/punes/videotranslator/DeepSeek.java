@@ -27,11 +27,42 @@ final class DeepSeek {
         return new String[]{original, translation};
     }
 
+    /** Checks balance, translation and speech recognition one by one; each result goes to the log. */
     static String test(String key, String model) throws Exception {
-        return chat(key, model, "You are a test.", "Reply with exactly: OK");
+        StringBuilder out = new StringBuilder();
+        try {
+            out.append("잔액: ").append(balance(key));
+        } catch (Exception e) { out.append("잔액 확인 실패: ").append(e.getMessage()); }
+        try {
+            out.append("\n번역(채팅): ✓ ").append(chat(key, model, "You are a test.", "Reply with exactly: OK"));
+        } catch (Exception e) { out.append("\n번역(채팅): ✗ ").append(e.getMessage()); }
+        try {
+            asr(key, Gemini.wav(new byte[16000 * 2], 16000)); // 1 s of silence
+            out.append("\n음성인식: ✓");
+        } catch (Exception e) { out.append("\n음성인식: ✗ ").append(e.getMessage()); }
+        return out.toString();
+    }
+
+    static String balance(String key) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/user/balance").openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(15000);
+        c.setRequestProperty("Authorization", "Bearer " + key);
+        Log.d("→ GET /user/balance");
+        JSONObject res = finish(c, "DeepSeek 잔액", System.currentTimeMillis());
+        StringBuilder b = new StringBuilder(res.optBoolean("is_available") ? "사용 가능" : "사용 불가");
+        JSONArray infos = res.optJSONArray("balance_infos");
+        if (infos != null) for (int i = 0; i < infos.length(); i++) {
+            JSONObject o = infos.getJSONObject(i);
+            b.append(" · 총 ").append(o.optString("total_balance")).append(' ').append(o.optString("currency"))
+             .append(" (무료 ").append(o.optString("granted_balance"))
+             .append(", 충전 ").append(o.optString("topped_up_balance")).append(")");
+        }
+        return b.toString();
     }
 
     static String asr(String key, byte[] wav) throws Exception {
+        long t0 = System.currentTimeMillis();
         String boundary = "----vt" + System.nanoTime();
         HttpURLConnection c = open(BASE + "/v1/tools/asr", key);
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
@@ -42,7 +73,8 @@ final class DeepSeek {
             os.write(wav);
             os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         }
-        JSONObject res = finish(c, "DeepSeek 음성인식");
+        Log.d("→ POST /v1/tools/asr  wav " + wav.length / 1024 + "KB (" + (wav.length - 44) / 32 + "ms)");
+        JSONObject res = finish(c, "DeepSeek 음성인식", t0);
         return res.optString("text", "").trim();
     }
 
@@ -55,12 +87,14 @@ final class DeepSeek {
                 .put("messages", new JSONArray()
                         .put(new JSONObject().put("role", "system").put("content", system))
                         .put(new JSONObject().put("role", "user").put("content", user)));
+        long t0 = System.currentTimeMillis();
         HttpURLConnection c = open(BASE + "/chat/completions", key);
         c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        Log.d("→ POST /chat/completions  model=" + model + "  \"" + Log.cut(user, 80) + "\"");
         try (OutputStream os = c.getOutputStream()) {
             os.write(body.toString().getBytes(StandardCharsets.UTF_8));
         }
-        JSONObject res = finish(c, "DeepSeek 번역");
+        JSONObject res = finish(c, "DeepSeek 번역", t0);
         JSONArray choices = res.optJSONArray("choices");
         if (choices == null || choices.length() == 0) return "";
         return choices.getJSONObject(0).getJSONObject("message").optString("content", "").trim();
@@ -76,10 +110,11 @@ final class DeepSeek {
         return c;
     }
 
-    private static JSONObject finish(HttpURLConnection c, String what) throws Exception {
+    private static JSONObject finish(HttpURLConnection c, String what, long t0) throws Exception {
         int code = c.getResponseCode();
         String resp = read(code < 400 ? c.getInputStream() : c.getErrorStream());
         c.disconnect();
+        Log.d("← " + what + "  HTTP " + code + "  " + (System.currentTimeMillis() - t0) + "ms  " + Log.cut(resp, 300));
         if (code >= 400) {
             String msg = resp;
             try {

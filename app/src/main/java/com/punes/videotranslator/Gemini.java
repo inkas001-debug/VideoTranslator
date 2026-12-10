@@ -24,6 +24,8 @@ final class Gemini {
     }
 
     static JSONObject post(String key, String model, JSONObject body) throws Exception {
+        long t0 = System.currentTimeMillis();
+        Log.d("→ Gemini " + model + "  " + body.toString().length() / 1024 + "KB");
         URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
         c.setRequestMethod("POST");
@@ -38,6 +40,7 @@ final class Gemini {
         int code = c.getResponseCode();
         String resp = read(code < 400 ? c.getInputStream() : c.getErrorStream());
         c.disconnect();
+        Log.d("← Gemini  HTTP " + code + "  " + (System.currentTimeMillis() - t0) + "ms  " + Log.cut(resp, 300));
         if (code >= 400) {
             String msg = resp;
             try { msg = new JSONObject(resp).getJSONObject("error").getString("message"); } catch (Exception ignored) {}
