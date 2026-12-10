@@ -32,7 +32,7 @@ final class Overlay {
     final ScrollView origSv, transSv;
     final TextView status;
     final float d;
-    int screenH;
+    int screenH, screenW;
 
     int dp(float v) { return Math.round(v * d); }
 
@@ -42,6 +42,7 @@ final class Overlay {
         wm = c.getSystemService(WindowManager.class);
         d = c.getResources().getDisplayMetrics().density;
         screenH = c.getResources().getDisplayMetrics().heightPixels;
+        screenW = c.getResources().getDisplayMetrics().widthPixels;
 
         root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -91,23 +92,33 @@ final class Overlay {
         hb.setCornerRadius(dp(2));
         bar.setBackground(hb);
         handle.addView(bar, new FrameLayout.LayoutParams(dp(48), dp(4), Gravity.CENTER));
-        root.addView(handle, new LinearLayout.LayoutParams(-1, dp(26)));
+        TextView grip = new TextView(c);
+        grip.setText("◢");
+        grip.setTextSize(18);
+        grip.setTextColor(MINT);
+        grip.setGravity(Gravity.CENTER);
+        handle.addView(grip, new FrameLayout.LayoutParams(dp(44), dp(36), Gravity.END | Gravity.BOTTOM));
+        root.addView(handle, new LinearLayout.LayoutParams(-1, dp(36)));
 
         int h = dp(360);
+        int w = Math.min(screenW - dp(16), dp(640));
         lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, h,
+                w, h,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
         lp.y = Math.max(0, screenH - h - dp(72));
-        lp.horizontalMargin = 0.02f;
+        lp.x = (screenW - w) / 2;
 
         header.setOnTouchListener(new View.OnTouchListener() {
-            float startRaw; int startY;
+            float startRawX, startRaw; int startX, startY;
             @Override public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) { startRaw = e.getRawY(); startY = lp.y; return true; }
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    startRawX = e.getRawX(); startRaw = e.getRawY(); startX = lp.x; startY = lp.y; return true;
+                }
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    lp.x = clamp(startX + Math.round(e.getRawX() - startRawX), 0, screenW - lp.width);
                     lp.y = clamp(startY + Math.round(e.getRawY() - startRaw), 0, screenH - lp.height);
                     wm.updateViewLayout(root, lp);
                     return true;
@@ -121,6 +132,19 @@ final class Overlay {
                 if (e.getAction() == MotionEvent.ACTION_DOWN) { startRaw = e.getRawY(); startH = lp.height; return true; }
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
                     setHeight(startH + Math.round(e.getRawY() - startRaw));
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        grip.setOnTouchListener(new View.OnTouchListener() {
+            float sx, sy; int sw, sh;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) { sx = e.getRawX(); sy = e.getRawY(); sw = lp.width; sh = lp.height; return true; }
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    lp.width = clamp(sw + Math.round(e.getRawX() - sx), dp(220), screenW - lp.x);
+                    setHeight(sh + Math.round(e.getRawY() - sy));
                     return true;
                 }
                 return false;
@@ -151,6 +175,9 @@ final class Overlay {
     /** Called after the screen rotates: keep the window inside the new screen. */
     void onRotate() {
         screenH = ctx.getResources().getDisplayMetrics().heightPixels;
+        screenW = ctx.getResources().getDisplayMetrics().widthPixels;
+        lp.width = clamp(lp.width, dp(220), screenW);
+        lp.x = clamp(lp.x, 0, screenW - lp.width);
         lp.height = clamp(lp.height, dp(160), (int) (screenH * 0.85f));
         lp.y = clamp(lp.y, 0, screenH - lp.height);
         try { wm.updateViewLayout(root, lp); } catch (Exception ignored) {}
