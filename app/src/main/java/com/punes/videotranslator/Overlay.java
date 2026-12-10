@@ -1,0 +1,213 @@
+package com.punes.videotranslator;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/**
+ * Floating, resizable caption window drawn over other apps.
+ * Top half: original speech. Bottom half: translation.
+ * New lines are added at the bottom of each half and older ones move up.
+ */
+final class Overlay {
+    static final int MINT = 0xFF3DD9B3;
+    static final int MAX_LINES = 40;
+
+    final Context ctx;
+    final WindowManager wm;
+    final WindowManager.LayoutParams lp;
+    final LinearLayout root, origList, transList;
+    final ScrollView origSv, transSv;
+    final TextView status;
+    final float d;
+    final int screenH;
+
+    int dp(float v) { return Math.round(v * d); }
+
+    @SuppressLint("ClickableViewAccessibility")
+    Overlay(Context c, String label, Runnable onClose) {
+        ctx = c;
+        wm = c.getSystemService(WindowManager.class);
+        d = c.getResources().getDisplayMetrics().density;
+        screenH = c.getResources().getDisplayMetrics().heightPixels;
+
+        root = new LinearLayout(c);
+        root.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xDB0F1419);
+        bg.setCornerRadius(dp(18));
+        root.setBackground(bg);
+
+        // header: drag here to move the window
+        LinearLayout header = new LinearLayout(c);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(14), dp(2), dp(4), 0);
+        status = new TextView(c);
+        status.setText(label);
+        status.setTextSize(11);
+        status.setTextColor(0xFFA9B4BF);
+        status.setSingleLine(true);
+        header.addView(status, new LinearLayout.LayoutParams(0, dp(44), 1));
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(iconButton("▼", Color.WHITE, v -> resize(-dp(80))));
+        header.addView(iconButton("▲", Color.WHITE, v -> resize(dp(80))));
+        header.addView(iconButton("✕", 0xFFFF8A5B, v -> onClose.run()));
+        root.addView(header);
+
+        origList = column();
+        origSv = scroller(origList);
+        root.addView(origSv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        View divider = new View(c);
+        divider.setBackgroundColor(0x803DD9B3);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        dlp.leftMargin = dp(16);
+        dlp.rightMargin = dp(16);
+        root.addView(divider, dlp);
+
+        transList = column();
+        transSv = scroller(transList);
+        root.addView(transSv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // bottom handle: drag to resize
+        FrameLayout handle = new FrameLayout(c);
+        View bar = new View(c);
+        GradientDrawable hb = new GradientDrawable();
+        hb.setColor(0xFF56616B);
+        hb.setCornerRadius(dp(2));
+        bar.setBackground(hb);
+        handle.addView(bar, new FrameLayout.LayoutParams(dp(48), dp(4), Gravity.CENTER));
+        root.addView(handle, new LinearLayout.LayoutParams(-1, dp(26)));
+
+        int h = dp(360);
+        lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, h,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.y = Math.max(0, screenH - h - dp(72));
+        lp.horizontalMargin = 0.02f;
+
+        header.setOnTouchListener(new View.OnTouchListener() {
+            float startRaw; int startY;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) { startRaw = e.getRawY(); startY = lp.y; return true; }
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    lp.y = clamp(startY + Math.round(e.getRawY() - startRaw), 0, screenH - lp.height);
+                    wm.updateViewLayout(root, lp);
+                    return true;
+                }
+                return false;
+            }
+        });
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            float startRaw; int startH;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) { startRaw = e.getRawY(); startH = lp.height; return true; }
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    setHeight(startH + Math.round(e.getRawY() - startRaw));
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        wm.addView(root, lp);
+    }
+
+    void resize(int delta) {
+        int newH = lp.height + delta;
+        int bottom = lp.y + lp.height;
+        setHeight(newH);
+        // keep the bottom edge where it was, so ▲ grows the window upward
+        lp.y = clamp(bottom - lp.height, 0, screenH - lp.height);
+        wm.updateViewLayout(root, lp);
+    }
+
+    void setHeight(int h) {
+        lp.height = clamp(h, dp(160), (int) (screenH * 0.85f));
+        if (lp.y + lp.height > screenH) lp.y = Math.max(0, screenH - lp.height);
+        wm.updateViewLayout(root, lp);
+        scrollDown();
+    }
+
+    void setStatus(String s) { status.setText(s); }
+
+    void add(String original, String translation) {
+        addLine(origList, original, 14, 0xFFD5DCE2, 0xFF6B7782, false);
+        addLine(transList, translation, 18, Color.WHITE, 0xFF8A949E, true);
+        scrollDown();
+    }
+
+    void addLine(LinearLayout list, String s, float sp, int color, int dimColor, boolean bold) {
+        if (s == null || s.isEmpty()) return;
+        int n = list.getChildCount();
+        if (n > 0) ((TextView) list.getChildAt(n - 1)).setTextColor(dimColor);
+        if (n >= MAX_LINES) list.removeViewAt(0);
+        TextView t = new TextView(ctx);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setLineSpacing(0, 1.15f);
+        if (bold) t.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = dp(6);
+        list.addView(t, p);
+    }
+
+    void scrollDown() {
+        origSv.post(() -> origSv.fullScroll(View.FOCUS_DOWN));
+        transSv.post(() -> transSv.fullScroll(View.FOCUS_DOWN));
+    }
+
+    void remove() {
+        try { wm.removeView(root); } catch (Exception ignored) {}
+    }
+
+    // ---------- helpers ----------
+    LinearLayout column() {
+        LinearLayout l = new LinearLayout(ctx);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.BOTTOM); // short content sits at the bottom, new lines push old ones up
+        l.setPadding(dp(16), dp(4), dp(16), dp(8));
+        return l;
+    }
+
+    ScrollView scroller(LinearLayout child) {
+        ScrollView sv = new ScrollView(ctx);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(child, new FrameLayout.LayoutParams(-1, -1));
+        return sv;
+    }
+
+    Button iconButton(String s, int color, View.OnClickListener l) {
+        Button b = new Button(ctx);
+        b.setText(s);
+        b.setTextSize(16);
+        b.setTextColor(color);
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(0, 0, 0, 0);
+        b.setOnClickListener(l);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        return b;
+    }
+
+    static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, Math.max(lo, v))); }
+}
