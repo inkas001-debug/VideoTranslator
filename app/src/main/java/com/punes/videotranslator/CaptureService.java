@@ -35,7 +35,7 @@ public class CaptureService extends Service {
     static final String CH = "capture";
 
     final Handler main = new Handler(Looper.getMainLooper());
-    final ExecutorService net = Executors.newFixedThreadPool(5); // several pieces in flight at once
+    final ExecutorService net = Executors.newFixedThreadPool(8); // several pieces in flight at once
     final AtomicInteger seqGen = new AtomicInteger();
     final AtomicInteger pending = new AtomicInteger();
     final ArrayDeque<String> context = new ArrayDeque<>();
@@ -129,6 +129,7 @@ public class CaptureService extends Service {
             @Override public void onStop() { main.post(CaptureService.this::stopSelf); }
         }, main);
 
+        Opus.cacheDir = getCacheDir();
         overlay = new Overlay(this, "원어 → " + target, this::stopSelf);
         if (mode >= 1) initTts();
         running = true;
@@ -188,8 +189,11 @@ public class CaptureService extends Service {
     // while someone is talking, every second the audio of the current sentence SO FAR is sent again,
     // so a rough subtitle appears quickly and is corrected as more words arrive (like streaming).
     // At a pause (or after 8 s) the whole sentence is sent once more as the final version.
-    static final int PARTIAL_EVERY = 10; // frames of 100 ms = 1 s
-    final java.util.Set<Integer> partialBusy = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    static final int PARTIAL_EVERY = 7;   // frames of 100 ms = 0.7 s
+    static final int PREVIEWS_IN_FLIGHT = 2; // previews of one sentence that may run at the same time
+    final java.util.Map<Integer, Integer> partialBusy = new java.util.concurrent.ConcurrentHashMap<>();
+
+    int busy(int seq) { Integer b = partialBusy.get(seq); return b == null ? 0 : b; }
     final java.util.Map<Integer, Integer> appliedRev = new java.util.concurrent.ConcurrentHashMap<>();
 
     void captureLoop() {
@@ -215,7 +219,7 @@ public class CaptureService extends Service {
             }
             segFrames++;
             sinceSnap++;
-            boolean cut = segFrames >= 80 || (segFrames >= 10 && silentRun >= 4) || silentRun >= 10;
+            boolean cut = segFrames >= 60 || (segFrames >= 10 && silentRun >= 3) || silentRun >= 10;
             if (cut) {
                 if (segFrames - silentRun >= 5) send(seq, ++rev, seg.toByteArray(), true);
                 seg.reset();
@@ -224,7 +228,7 @@ public class CaptureService extends Service {
                 sinceSnap = 0;
                 voiced = false;
                 seq = 0;
-            } else if (sinceSnap >= PARTIAL_EVERY && segFrames - silentRun >= 8 && !partialBusy.contains(seq)) {
+            } else if (sinceSnap >= PARTIAL_EVERY && segFrames - silentRun >= 6 && busy(seq) < PREVIEWS_IN_FLIGHT) {
                 sinceSnap = 0;
                 send(seq, ++rev, seg.toByteArray(), false);
             }
@@ -233,9 +237,9 @@ public class CaptureService extends Service {
 
     void send(int seq, int rev, byte[] pcm, boolean fin) {
         if (System.currentTimeMillis() < pauseUntil) { Log.d("건너뜀: 한도 초과 대기 중"); return; }
-        if (!fin && pending.get() >= 6) return; // too busy: skip this preview, the final one still goes
+        if (!fin && pending.get() >= 8) return; // too busy: skip this preview, the final one still goes
         Log.d("#" + seq + "." + rev + (fin ? " 최종" : " 미리보기") + " 전송  " + pcm.length / 32 + "ms");
-        if (!fin) partialBusy.add(seq);
+        if (!fin) partialBusy.merge(seq, 1, Integer::sum);
         pending.incrementAndGet();
         sent++;
         final String ctx;
@@ -265,7 +269,7 @@ public class CaptureService extends Service {
                 if (msg.contains(" 429")) pauseUntil = System.currentTimeMillis() + 20000;
                 lastError = msg;
             } finally {
-                if (!fin) partialBusy.remove(seq);
+                if (!fin) partialBusy.computeIfPresent(seq, (k, v) -> v <= 1 ? null : v - 1);
                 pending.decrementAndGet();
             }
         });

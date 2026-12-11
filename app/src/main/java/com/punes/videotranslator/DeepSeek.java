@@ -21,7 +21,7 @@ final class DeepSeek {
     /** Returns {original, translation}. onOriginal is called as soon as speech recognition finishes. */
     static String[] translate(String key, String model, String target, byte[] pcm, int rate, String context,
                               OnOriginal onOriginal) throws Exception {
-        String original = asr(key, Gemini.wav(pcm, rate));
+        String original = asrPcm(key, pcm, rate);
         if (original.isEmpty()) return new String[]{"", ""};
         if (onOriginal != null) onOriginal.got(original);
         String lang = english(target);
@@ -76,19 +76,48 @@ final class DeepSeek {
         return b.toString();
     }
 
+    /** Sends compressed Ogg Opus when the device can make it (much smaller upload), otherwise WAV. */
+    static String asrPcm(String key, byte[] pcm, int rate) throws Exception {
+        if (!Opus.broken && Opus.cacheDir != null) {
+            byte[] ogg = null;
+            long t = System.currentTimeMillis();
+            try {
+                ogg = Opus.encode(pcm, rate);
+            } catch (Exception e) {
+                Opus.broken = true;
+                Log.d("Opus 압축 불가, WAV로 전환: " + e);
+            }
+            if (ogg != null) {
+                Log.d("Opus 압축  " + pcm.length / 1024 + "KB → " + ogg.length / 1024 + "KB  " + (System.currentTimeMillis() - t) + "ms");
+                try {
+                    return asr(key, ogg, "speech.ogg", "audio/ogg", pcm.length / 32);
+                } catch (Exception e) {
+                    if (!String.valueOf(e.getMessage()).contains(" 400")) throw e;
+                    Opus.broken = true; // server did not accept our Ogg: use WAV from now on
+                    Log.d("서버가 Ogg를 거부, WAV로 전환");
+                }
+            }
+        }
+        return asr(key, Gemini.wav(pcm, rate), "speech.wav", "audio/wav", pcm.length / 32);
+    }
+
     static String asr(String key, byte[] wav) throws Exception {
+        return asr(key, wav, "speech.wav", "audio/wav", (wav.length - 44) / 32);
+    }
+
+    static String asr(String key, byte[] wav, String filename, String mime, int ms) throws Exception {
         long t0 = System.currentTimeMillis();
         String boundary = "----vt" + System.nanoTime();
         HttpURLConnection c = open(BASE + "/v1/tools/asr", key);
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         try (OutputStream os = c.getOutputStream()) {
             os.write(("--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\n"
-                    + "Content-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    + "Content-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\n"
+                    + "Content-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             os.write(wav);
             os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         }
-        Log.d("→ POST /v1/tools/asr  wav " + wav.length / 1024 + "KB (" + (wav.length - 44) / 32 + "ms)");
+        Log.d("→ POST /v1/tools/asr  " + filename + " " + wav.length / 1024 + "KB (" + ms + "ms)");
         JSONObject res = finish(c, "DeepSeek 음성인식", t0);
         return res.optString("text", "").trim();
     }
