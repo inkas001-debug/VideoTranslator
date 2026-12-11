@@ -187,8 +187,8 @@ final class Overlay {
     // lines are kept in piece order (seq), even if answers arrive out of order
     final java.util.TreeMap<Integer, TextView[]> rows = new java.util.TreeMap<>();
 
-    /** Adds or updates piece #seq. translation == null means "still translating". */
-    void put(int seq, String original, String translation) {
+    /** Adds or updates sentence #seq. translation == null means "still translating"; preview = not final yet. */
+    void put(int seq, String original, String translation, boolean preview) {
         TextView[] row = rows.get(seq);
         if (row == null) {
             int index = rows.headMap(seq).size();
@@ -204,6 +204,8 @@ final class Overlay {
                 transList.removeView(old[1]);
             }
         }
+        row[0].setTypeface(null, preview ? Typeface.ITALIC : Typeface.NORMAL);
+        row[1].setTypeface(null, preview ? Typeface.BOLD_ITALIC : Typeface.BOLD);
         if (original != null) row[0].setText(original);
         if (translation != null) row[1].setText(translation.isEmpty() ? "·" : translation);
         else if (row[1].getText().length() == 0) row[1].setText("…");

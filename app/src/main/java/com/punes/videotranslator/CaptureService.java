@@ -35,7 +35,7 @@ public class CaptureService extends Service {
     static final String CH = "capture";
 
     final Handler main = new Handler(Looper.getMainLooper());
-    final ExecutorService net = Executors.newFixedThreadPool(3); // up to 3 pieces in flight at once
+    final ExecutorService net = Executors.newFixedThreadPool(5); // several pieces in flight at once
     final AtomicInteger seqGen = new AtomicInteger();
     final AtomicInteger pending = new AtomicInteger();
     final ArrayDeque<String> context = new ArrayDeque<>();
@@ -184,12 +184,19 @@ public class CaptureService extends Service {
         main.post(tick);
     }
 
-    // Cuts audio into segments at short pauses (2–6 s) and sends each to Gemini.
+    // "Growing window" pseudo-streaming:
+    // while someone is talking, every second the audio of the current sentence SO FAR is sent again,
+    // so a rough subtitle appears quickly and is corrected as more words arrive (like streaming).
+    // At a pause (or after 8 s) the whole sentence is sent once more as the final version.
+    static final int PARTIAL_EVERY = 10; // frames of 100 ms = 1 s
+    final java.util.Set<Integer> partialBusy = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    final java.util.Map<Integer, Integer> appliedRev = new java.util.concurrent.ConcurrentHashMap<>();
+
     void captureLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
         short[] frame = new short[RATE / 10]; // 100 ms
         ByteArrayOutputStream seg = new ByteArrayOutputStream();
-        int segFrames = 0, silentRun = 0;
+        int segFrames = 0, silentRun = 0, sinceSnap = 0, seq = 0, rev = 0;
         boolean voiced = false;
         while (loop) {
             int n = rec.read(frame, 0, frame.length);
@@ -201,28 +208,34 @@ public class CaptureService extends Service {
             boolean speech = rms > 250;
             if (speech) { voiced = true; silentRun = 0; } else silentRun++;
             if (!voiced) continue; // skip leading silence
+            if (seq == 0) { seq = seqGen.incrementAndGet(); rev = 0; }
             for (int i = 0; i < n; i++) {
                 seg.write(frame[i] & 0xff);
                 seg.write((frame[i] >> 8) & 0xff);
             }
             segFrames++;
-            // shorter pieces = faster subtitles: cut at a 0.3 s pause after 1.5 s, or at 4 s at the latest
-            boolean cut = segFrames >= 40 || (segFrames >= 15 && silentRun >= 3) || silentRun >= 10;
+            sinceSnap++;
+            boolean cut = segFrames >= 80 || (segFrames >= 10 && silentRun >= 4) || silentRun >= 10;
             if (cut) {
-                if (segFrames - silentRun >= 5) send(seg.toByteArray());
+                if (segFrames - silentRun >= 5) send(seq, ++rev, seg.toByteArray(), true);
                 seg.reset();
                 segFrames = 0;
                 silentRun = 0;
+                sinceSnap = 0;
                 voiced = false;
+                seq = 0;
+            } else if (sinceSnap >= PARTIAL_EVERY && segFrames - silentRun >= 8 && !partialBusy.contains(seq)) {
+                sinceSnap = 0;
+                send(seq, ++rev, seg.toByteArray(), false);
             }
         }
     }
 
-    void send(byte[] pcm) {
-        if (pending.get() >= 5) { Log.d("건너뜀: 응답 대기 5개 이상"); return; }
+    void send(int seq, int rev, byte[] pcm, boolean fin) {
         if (System.currentTimeMillis() < pauseUntil) { Log.d("건너뜀: 한도 초과 대기 중"); return; }
-        final int seq = seqGen.incrementAndGet();
-        Log.d("구간 #" + seq + " 전송  " + pcm.length / 32 + "ms");
+        if (!fin && pending.get() >= 6) return; // too busy: skip this preview, the final one still goes
+        Log.d("#" + seq + "." + rev + (fin ? " 최종" : " 미리보기") + " 전송  " + pcm.length / 32 + "ms");
+        if (!fin) partialBusy.add(seq);
         pending.incrementAndGet();
         sent++;
         final String ctx;
@@ -231,19 +244,19 @@ public class CaptureService extends Service {
             try {
                 String[] r = provider == 1
                         ? DeepSeek.translate(apiKey, model, target, pcm, RATE, ctx,
-                            orig -> main.post(() -> { if (overlay != null) overlay.put(seq, orig, null); }))
+                            orig -> main.post(() -> show(seq, rev, orig, null, fin)))
                         : Gemini.translate(apiKey, model, target, pcm, RATE, ctx);
                 answered++;
                 lastError = "";
-                Log.d("결과 #" + seq + "  원문=\"" + Log.cut(r[0], 80) + "\"  번역=\"" + Log.cut(r[1], 80) + "\"");
+                Log.d("결과 #" + seq + "." + rev + (fin ? " 최종" : "") + "  원문=\"" + Log.cut(r[0], 80) + "\"  번역=\"" + Log.cut(r[1], 80) + "\"");
                 if (r[0].isEmpty() && r[1].isEmpty()) { empty++; return; }
-                synchronized (context) {
+                if (fin) synchronized (context) {
                     context.addLast(r[0]);
                     while (context.size() > 3) context.removeFirst();
                 }
                 main.post(() -> {
-                    if (overlay != null) overlay.put(seq, r[0], r[1]);
-                    if (mode >= 1 && ttsReady && !r[1].isEmpty())
+                    boolean shown = show(seq, rev, r[0], r[1], fin);
+                    if (shown && fin && mode >= 1 && ttsReady && !r[1].isEmpty())
                         tts.speak(r[1], TextToSpeech.QUEUE_ADD, null, "t" + System.nanoTime());
                 });
             } catch (Exception e) {
@@ -252,9 +265,20 @@ public class CaptureService extends Service {
                 if (msg.contains(" 429")) pauseUntil = System.currentTimeMillis() + 20000;
                 lastError = msg;
             } finally {
+                if (!fin) partialBusy.remove(seq);
                 pending.decrementAndGet();
             }
         });
+    }
+
+    /** Shows a result unless a newer version of the same sentence is already on screen. Main thread only. */
+    boolean show(int seq, int rev, String orig, String trans, boolean fin) {
+        Integer cur = appliedRev.get(seq);
+        if (cur != null && cur > rev) return false;
+        appliedRev.put(seq, rev);
+        if (appliedRev.size() > 200) appliedRev.clear();
+        if (overlay != null) overlay.put(seq, orig, trans, !fin);
+        return true;
     }
 
     @Override
