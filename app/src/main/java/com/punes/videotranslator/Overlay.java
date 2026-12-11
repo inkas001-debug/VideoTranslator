@@ -184,26 +184,47 @@ final class Overlay {
         scrollDown();
     }
 
-    void add(String original, String translation) {
-        addLine(origList, original, 14, 0xFFD5DCE2, 0xFF6B7782, false);
-        addLine(transList, translation, 18, Color.WHITE, 0xFF8A949E, true);
+    // lines are kept in piece order (seq), even if answers arrive out of order
+    final java.util.TreeMap<Integer, TextView[]> rows = new java.util.TreeMap<>();
+
+    /** Adds or updates piece #seq. translation == null means "still translating". */
+    void put(int seq, String original, String translation) {
+        TextView[] row = rows.get(seq);
+        if (row == null) {
+            int index = rows.headMap(seq).size();
+            row = new TextView[]{
+                    line(14, false),
+                    line(18, true)};
+            origList.addView(row[0], index);
+            transList.addView(row[1], index);
+            rows.put(seq, row);
+            while (rows.size() > MAX_LINES) {
+                TextView[] old = rows.remove(rows.firstKey());
+                origList.removeView(old[0]);
+                transList.removeView(old[1]);
+            }
+        }
+        if (original != null) row[0].setText(original);
+        if (translation != null) row[1].setText(translation.isEmpty() ? "·" : translation);
+        else if (row[1].getText().length() == 0) row[1].setText("…");
+        int last = rows.lastKey();
+        for (java.util.Map.Entry<Integer, TextView[]> e : rows.entrySet()) {
+            boolean newest = e.getKey() == last;
+            e.getValue()[0].setTextColor(newest ? 0xFFD5DCE2 : 0xFF6B7782);
+            e.getValue()[1].setTextColor(newest ? Color.WHITE : 0xFF8A949E);
+        }
         scrollDown();
     }
 
-    void addLine(LinearLayout list, String s, float sp, int color, int dimColor, boolean bold) {
-        if (s == null || s.isEmpty()) return;
-        int n = list.getChildCount();
-        if (n > 0) ((TextView) list.getChildAt(n - 1)).setTextColor(dimColor);
-        if (n >= MAX_LINES) list.removeViewAt(0);
+    TextView line(float sp, boolean bold) {
         TextView t = new TextView(ctx);
-        t.setText(s);
         t.setTextSize(sp);
-        t.setTextColor(color);
         t.setLineSpacing(0, 1.15f);
         if (bold) t.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
         p.topMargin = dp(6);
-        list.addView(t, p);
+        t.setLayoutParams(p);
+        return t;
     }
 
     void scrollDown() {

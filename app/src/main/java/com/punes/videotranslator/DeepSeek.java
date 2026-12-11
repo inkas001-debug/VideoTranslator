@@ -16,10 +16,14 @@ final class DeepSeek {
 
     static final String BASE = "https://api.deepseek.com";
 
-    /** Returns {original, translation}. */
-    static String[] translate(String key, String model, String target, byte[] pcm, int rate, String context) throws Exception {
+    interface OnOriginal { void got(String original); }
+
+    /** Returns {original, translation}. onOriginal is called as soon as speech recognition finishes. */
+    static String[] translate(String key, String model, String target, byte[] pcm, int rate, String context,
+                              OnOriginal onOriginal) throws Exception {
         String original = asr(key, Gemini.wav(pcm, rate));
         if (original.isEmpty()) return new String[]{"", ""};
+        if (onOriginal != null) onOriginal.got(original);
         String sys = "You translate video subtitles into " + target + ". "
                 + "Reply with the translation only, natural and short, no quotes or notes."
                 + (context.isEmpty() ? "" : " Earlier lines, for context only: \"" + context + "\"");
@@ -84,6 +88,7 @@ final class DeepSeek {
                 .put("temperature", 0.2)
                 .put("max_tokens", 400)
                 .put("stream", false)
+                .put("thinking", new JSONObject().put("type", "disabled")) // no "thinking" step: much faster
                 .put("messages", new JSONArray()
                         .put(new JSONObject().put("role", "system").put("content", system))
                         .put(new JSONObject().put("role", "user").put("content", user)));

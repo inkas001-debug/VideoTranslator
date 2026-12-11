@@ -35,7 +35,8 @@ public class CaptureService extends Service {
     static final String CH = "capture";
 
     final Handler main = new Handler(Looper.getMainLooper());
-    final ExecutorService net = Executors.newSingleThreadExecutor();
+    final ExecutorService net = Executors.newFixedThreadPool(3); // up to 3 pieces in flight at once
+    final AtomicInteger seqGen = new AtomicInteger();
     final AtomicInteger pending = new AtomicInteger();
     final ArrayDeque<String> context = new ArrayDeque<>();
 
@@ -205,7 +206,8 @@ public class CaptureService extends Service {
                 seg.write((frame[i] >> 8) & 0xff);
             }
             segFrames++;
-            boolean cut = segFrames >= 60 || (segFrames >= 20 && silentRun >= 4) || silentRun >= 15;
+            // shorter pieces = faster subtitles: cut at a 0.3 s pause after 1.5 s, or at 4 s at the latest
+            boolean cut = segFrames >= 40 || (segFrames >= 15 && silentRun >= 3) || silentRun >= 10;
             if (cut) {
                 if (segFrames - silentRun >= 5) send(seg.toByteArray());
                 seg.reset();
@@ -217,9 +219,10 @@ public class CaptureService extends Service {
     }
 
     void send(byte[] pcm) {
-        if (pending.get() >= 3) { Log.d("건너뜀: 응답 대기 3개 이상"); return; }
+        if (pending.get() >= 5) { Log.d("건너뜀: 응답 대기 5개 이상"); return; }
         if (System.currentTimeMillis() < pauseUntil) { Log.d("건너뜀: 한도 초과 대기 중"); return; }
-        Log.d("구간 전송  " + pcm.length / 32 + "ms");
+        final int seq = seqGen.incrementAndGet();
+        Log.d("구간 #" + seq + " 전송  " + pcm.length / 32 + "ms");
         pending.incrementAndGet();
         sent++;
         final String ctx;
@@ -227,18 +230,19 @@ public class CaptureService extends Service {
         net.execute(() -> {
             try {
                 String[] r = provider == 1
-                        ? DeepSeek.translate(apiKey, model, target, pcm, RATE, ctx)
+                        ? DeepSeek.translate(apiKey, model, target, pcm, RATE, ctx,
+                            orig -> main.post(() -> { if (overlay != null) overlay.put(seq, orig, null); }))
                         : Gemini.translate(apiKey, model, target, pcm, RATE, ctx);
                 answered++;
                 lastError = "";
-                Log.d("결과  원문=\"" + Log.cut(r[0], 80) + "\"  번역=\"" + Log.cut(r[1], 80) + "\"");
+                Log.d("결과 #" + seq + "  원문=\"" + Log.cut(r[0], 80) + "\"  번역=\"" + Log.cut(r[1], 80) + "\"");
                 if (r[0].isEmpty() && r[1].isEmpty()) { empty++; return; }
                 synchronized (context) {
                     context.addLast(r[0]);
                     while (context.size() > 3) context.removeFirst();
                 }
                 main.post(() -> {
-                    if (overlay != null) overlay.add(r[0], r[1]);
+                    if (overlay != null) overlay.put(seq, r[0], r[1]);
                     if (mode >= 1 && ttsReady && !r[1].isEmpty())
                         tts.speak(r[1], TextToSpeech.QUEUE_ADD, null, "t" + System.nanoTime());
                 });
