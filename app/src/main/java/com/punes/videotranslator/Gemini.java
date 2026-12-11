@@ -70,7 +70,7 @@ final class Gemini {
         String wav = Base64.encodeToString(wav(pcm, rate), Base64.NO_WRAP);
         String prompt = "You receive a short audio clip cut from a video. "
                 + "1) Transcribe the spoken words exactly, in their original language. "
-                + "2) Translate them naturally into " + target + ", as subtitles. "
+                + "2) Translate them naturally into " + DeepSeek.english(target) + ", as subtitles. "
                 + "Ignore music and noise. If nobody speaks, return empty strings. "
                 + (context.isEmpty() ? "" : "Previous lines, for context only (do not repeat them): \"" + context + "\". ")
                 + "Answer only with JSON: {\"original\": \"...\", \"translation\": \"...\"}";

@@ -24,7 +24,9 @@ final class DeepSeek {
         String original = asr(key, Gemini.wav(pcm, rate));
         if (original.isEmpty()) return new String[]{"", ""};
         if (onOriginal != null) onOriginal.got(original);
-        String sys = "You translate video subtitles into " + target + ". "
+        String lang = english(target);
+        String sys = "You translate English or other foreign-language video subtitles into " + lang + ". "
+                + "ALWAYS answer in " + lang + " only" + (lang.equals("Chinese") ? "" : " (never Chinese)") + ". "
                 + "Reply with the translation only, natural and short, no quotes or notes."
                 + (context.isEmpty() ? "" : " Earlier lines, for context only: \"" + context + "\"");
         String translation = chat(key, model, sys, original);
@@ -32,6 +34,15 @@ final class DeepSeek {
     }
 
     /** Checks balance, translation and speech recognition one by one; each result goes to the log. */
+    static String english(String target) {
+        switch (target) {
+            case "한국어": return "Korean";
+            case "日本語": return "Japanese";
+            case "中文": return "Chinese";
+            default: return "English";
+        }
+    }
+
     static String test(String key, String model) throws Exception {
         StringBuilder out = new StringBuilder();
         try {
